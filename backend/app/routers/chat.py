@@ -472,6 +472,7 @@ def _get_providers_for_model_sync(cfg: dict, model_id: str) -> list[dict]:
             if p and p.get("enabled"):
                 merged = dict(p)
                 merged["provider_model_id"] = (item.get("provider_model_id") or "").strip() or model_id
+                merged["provider_slugs"] = (item.get("provider_slugs") or "").strip()
                 merged["priority"] = item.get("priority", 0)
                 chain.append(merged)
         return chain

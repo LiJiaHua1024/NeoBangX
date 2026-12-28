@@ -1220,7 +1220,7 @@ function adminApp() {
     testingProviderId: null,
     // Provider 测试弹窗（弹窗选模型，自动预填 provider_model_id + prompt）
     providerTestModalOpen: false,
-    providerTestForm: { providerId: "", model: "", provider_model_id: "", prompt: "Hello" },
+    providerTestForm: { providerId: "", model: "", provider_model_id: "", provider_slugs: "", prompt: "Hello" },
     providerTestModelMenuOpen: false,
     // Provider 弹窗
     providerModalOpen: false,
@@ -1229,7 +1229,10 @@ function adminApp() {
     modelProvidersModalOpen: false,
     modelProvidersModelId: "",
     modelProvidersModelName: "",
-    modelProvidersOrdered: [], // [{provider_id, provider_model_id}]
+    modelProvidersOrdered: [], // [{provider_id, provider_model_id, provider_slugs}]
+    orProviderPanelKey: null,
+    openrouterEndpoints: {},
+    orEndpointsLoading: "",
     savingModelProviders: false,
     modelProvidersDragIndex: null,
     modelProvidersDragOverIndex: null,
@@ -5522,20 +5525,23 @@ function adminApp() {
         const hit = arr.find(b => b.provider_id === pid);
         if (hit) {
           const m = this.configForm.models.find(x => x.id === mid);
-          bound.push({ id: mid, name: m ? (m.name || m.id) : mid, provider_model_id: hit.provider_model_id || mid });
+          bound.push({ id: mid, name: m ? (m.name || m.id) : mid, provider_model_id: hit.provider_model_id || mid, provider_slugs: hit.provider_slugs || "" });
         }
       }
       let defaultModel = "";
       let defaultProviderModelId = "";
+      let defaultSlugs = "";
       if (bound.length) {
         defaultModel = bound[0].id;
         defaultProviderModelId = bound[0].provider_model_id;
+        defaultSlugs = bound[0].provider_slugs || "";
       } else if (this.configForm.models.length) {
         defaultModel = this.configForm.models[0].id;
         defaultProviderModelId = defaultModel;
       }
-      this.providerTestForm = { providerId: pid, model: defaultModel, provider_model_id: defaultProviderModelId, prompt: "Hello" };
+      this.providerTestForm = { providerId: pid, model: defaultModel, provider_model_id: defaultProviderModelId, provider_slugs: defaultSlugs, prompt: "Hello" };
       this.providerTestModelMenuOpen = false;
+      this.orProviderPanelKey = null;
       this.providerTestModalOpen = true;
     },
     onProviderTestModelChange(modelId) {
@@ -5544,7 +5550,9 @@ function adminApp() {
       const details = this.modelProviderDetails[modelId] || [];
       const hit = details.find(b => b.provider_id === pid);
       this.providerTestForm.provider_model_id = hit ? (hit.provider_model_id || modelId) : modelId;
+      this.providerTestForm.provider_slugs = hit ? (hit.provider_slugs || "") : "";
       this.providerTestModelMenuOpen = false;
+      this.orProviderPanelKey = null;
     },
     get providerTestModels() {
       const pid = this.providerTestForm.providerId;
@@ -5567,11 +5575,13 @@ function adminApp() {
       const model = (f.model || "").trim();
       if (!model) { this.toast("请选择测试模型", "error"); return; }
       const provider_model_id = (f.provider_model_id || "").trim() || model;
+      const provider_slugs = this.normalizeOrSlugsInput(f.provider_slugs);
       const prompt = (f.prompt || "").trim() || "Hello";
       this.testingProviderId = f.providerId;
       try {
-        const data = await this.api(`/api/admin/providers/${f.providerId}/test`, { method: "POST", body: JSON.stringify({ model, provider_model_id, prompt }) });
-        this.toast(`测试成功（${data.latency_ms}ms）[${data.provider_model_id}]: ${(data.output || "").slice(0,80)}`, "ok");
+        const data = await this.api(`/api/admin/providers/${f.providerId}/test`, { method: "POST", body: JSON.stringify({ model, provider_model_id, provider_slugs, prompt }) });
+        const via = data.provider_slugs ? `${data.provider_model_id} @ ${data.provider_slugs}` : data.provider_model_id;
+        this.toast(`测试成功（${data.latency_ms}ms）[${via}]: ${(data.output || "").slice(0,80)}`, "ok");
       } catch (e) { this.toast(e.message || "测试失败", "error"); }
       finally { this.testingProviderId = null; }
     },
@@ -5608,19 +5618,20 @@ function adminApp() {
       this.modelProvidersModelId = modelId;
       this.modelProvidersModelName = m ? (m.name || m.id) : modelId;
       const details = this.modelProviderDetails[modelId] || [];
-      // details 为 [{provider_id, provider_model_id}]
-      this.modelProvidersOrdered = details.map(d => ({ provider_id: d.provider_id, provider_model_id: d.provider_model_id || modelId }));
+      // details 为 [{provider_id, provider_model_id, provider_slugs}]
+      this.modelProvidersOrdered = details.map(d => ({ provider_id: d.provider_id, provider_model_id: d.provider_model_id || modelId, provider_slugs: d.provider_slugs || "" }));
       // 兼容旧 map 若 details 为空但 map 有
       if (!this.modelProvidersOrdered.length && (this.modelProviderMap[modelId] || []).length) {
-        this.modelProvidersOrdered = (this.modelProviderMap[modelId] || []).map(pid => ({ provider_id: pid, provider_model_id: modelId }));
+        this.modelProvidersOrdered = (this.modelProviderMap[modelId] || []).map(pid => ({ provider_id: pid, provider_model_id: modelId, provider_slugs: "" }));
       }
       this.modelProvidersDragIndex = null;
       this.modelProvidersDragOverIndex = null;
+      this.orProviderPanelKey = null;
       this.modelProvidersModalOpen = true;
     },
     toggleModelProvider(pid) {
       const idx = this.modelProvidersOrdered.findIndex(o => o.provider_id === pid);
-      if (idx === -1) this.modelProvidersOrdered.push({ provider_id: pid, provider_model_id: this.modelProvidersModelId });
+      if (idx === -1) this.modelProvidersOrdered.push({ provider_id: pid, provider_model_id: this.modelProvidersModelId, provider_slugs: "" });
       else this.modelProvidersOrdered.splice(idx, 1);
     },
     isProviderSelected(pid) {
@@ -5628,15 +5639,18 @@ function adminApp() {
     },
     async saveModelProvidersModal() {
       if (!this.modelProvidersModelId) return;
-      // 校验 provider_model_id 非空且长度
+      // 校验 provider_model_id 非空且长度，规范化 OpenRouter slug
       for (const b of this.modelProvidersOrdered) {
         const pmid = (b.provider_model_id || "").trim();
         if (!pmid) { this.toast("Provider 模型 ID 不能为空", "error"); return; }
         if (pmid.length > 256) { this.toast("Provider 模型 ID 过长", "error"); return; }
+        const slugs = this.normalizeOrSlugsInput(b.provider_slugs);
+        if (slugs.length > 512) { this.toast("OpenRouter 供应商列表过长（≤512 字符）", "error"); return; }
+        b.provider_slugs = slugs;
       }
       this.savingModelProviders = true;
       try {
-        const bindings = this.modelProvidersOrdered.map(o => ({ provider_id: o.provider_id, provider_model_id: (o.provider_model_id || "").trim() || this.modelProvidersModelId }));
+        const bindings = this.modelProvidersOrdered.map(o => ({ provider_id: o.provider_id, provider_model_id: (o.provider_model_id || "").trim() || this.modelProvidersModelId, provider_slugs: this.normalizeOrSlugsInput(o.provider_slugs) }));
         await this.api(`/api/admin/models/${encodeURIComponent(this.modelProvidersModelId)}/providers`, {
           method: "PUT",
           body: JSON.stringify({ bindings }),
@@ -5644,7 +5658,7 @@ function adminApp() {
         // 本地更新 map 与 details
         const pids = bindings.map(b => b.provider_id);
         this.modelProviderMap[this.modelProvidersModelId] = [...pids];
-        this.modelProviderDetails[this.modelProvidersModelId] = bindings.map((b, i) => ({ provider_id: b.provider_id, provider_model_id: b.provider_model_id, priority: i }));
+        this.modelProviderDetails[this.modelProvidersModelId] = bindings.map((b, i) => ({ provider_id: b.provider_id, provider_model_id: b.provider_model_id, provider_slugs: b.provider_slugs, priority: i }));
         this.modelProviderMap = { ...this.modelProviderMap };
         this.modelProviderDetails = { ...this.modelProviderDetails };
         this.modelProvidersModalOpen = false;
@@ -5721,7 +5735,7 @@ function adminApp() {
         this.modelProviderMap = { ...this.modelProviderMap };
         this.endProviderDrag();
         try {
-          const bindings = arr.map(o => ({ provider_id: o.provider_id, provider_model_id: o.provider_model_id || modelId }));
+          const bindings = arr.map(o => ({ provider_id: o.provider_id, provider_model_id: o.provider_model_id || modelId, provider_slugs: o.provider_slugs || "" }));
           await this.api(`/api/admin/models/${encodeURIComponent(modelId)}/providers`, {
             method: "PUT",
             body: JSON.stringify({ bindings }),
@@ -5757,7 +5771,7 @@ function adminApp() {
         this.modelProviderMap[modelId] = arr.map(o => o.provider_id);
         this.modelProviderMap = { ...this.modelProviderMap };
         try {
-          const bindings = arr.map(o => ({ provider_id: o.provider_id, provider_model_id: o.provider_model_id || modelId }));
+          const bindings = arr.map(o => ({ provider_id: o.provider_id, provider_model_id: o.provider_model_id || modelId, provider_slugs: o.provider_slugs || "" }));
           await this.api(`/api/admin/models/${encodeURIComponent(modelId)}/providers`, {
             method: "PUT",
             body: JSON.stringify({ bindings }),
@@ -5785,6 +5799,119 @@ function adminApp() {
       if (j < 0 || j >= this.modelProvidersOrdered.length) return;
       const arr = this.modelProvidersOrdered;
       [arr[idx], arr[j]] = [arr[j], arr[idx]];
+    },
+
+    /* ============ OpenRouter 内部供应商（绑定级，写请求体 provider） ============ */
+    isOpenRouterModelId(modelId) {
+      // 与后端一致：严格以 openrouter/ 开头，不做子串匹配
+      return (modelId || "").trim().startsWith("openrouter/");
+    },
+    orCatalogSlug(pmid, fallbackId) {
+      const raw = (pmid || fallbackId || "").trim();
+      const stripped = raw.startsWith("openrouter/") ? raw.slice("openrouter/".length) : raw;
+      return stripped.split(":")[0].trim();
+    },
+    orSlugsList(raw) {
+      const out = [];
+      String(raw || "").replace(/，/g, ",").split(",").forEach(s => {
+        const t = s.trim();
+        if (t && !out.includes(t)) out.push(t);
+      });
+      return out;
+    },
+    normalizeOrSlugsInput(raw) {
+      return this.orSlugsList(raw).join(",");
+    },
+    orSlugsInclude(raw, slug) {
+      return this.orSlugsList(raw).includes(slug);
+    },
+    orTierLabel(tier) {
+      if (tier === "flex") return "Flex";
+      if (tier === "priority" || tier === "fast") return "Fast";
+      return tier || "标准";
+    },
+    orProviderPreview(raw) {
+      const slugs = this.orSlugsList(raw);
+      if (!slugs.length) return "";
+      return "provider: " + JSON.stringify({ order: slugs, only: slugs, allow_fallbacks: false });
+    },
+    modelProviderSlugsLabel(modelId, pid) {
+      const arr = this.modelProviderDetails[modelId] || [];
+      const hit = arr.find(b => b.provider_id === pid);
+      if (!hit || !this.isOpenRouterModelId(hit.provider_model_id || modelId)) return "";
+      return hit.provider_slugs || "";
+    },
+    modelProviderSlugsBadge(modelId, pid) {
+      const raw = this.modelProviderSlugsLabel(modelId, pid);
+      if (!raw) return "";
+      const slugs = this.orSlugsList(raw);
+      if (!slugs.length) return "";
+      if (slugs[0].endsWith("/flex")) return slugs.length > 1 ? "Flex+兜底" : "Flex";
+      return slugs.length > 1 ? slugs[0] + "…" : slugs[0];
+    },
+    orEndpointsFor(pmid, fallbackId) {
+      const key = this.orCatalogSlug(pmid, fallbackId);
+      return this.openrouterEndpoints[key] || [];
+    },
+    async loadOpenRouterEndpoints(pmid, fallbackId, force) {
+      const key = this.orCatalogSlug(pmid, fallbackId);
+      if (!key) { this.toast("请先填写真实 Model ID", "error"); return null; }
+      if (!force && this.openrouterEndpoints[key]) return this.openrouterEndpoints[key];
+      this.orEndpointsLoading = key;
+      try {
+        const data = await this.api(`/api/admin/openrouter/endpoints?model=${encodeURIComponent(key)}`);
+        const list = Array.isArray(data.endpoints) ? data.endpoints : [];
+        this.openrouterEndpoints = { ...this.openrouterEndpoints, [key]: list };
+        return list;
+      } catch (e) {
+        this.toast(e.message || "查询 OpenRouter 端点失败，可手动输入 slug", "error");
+        return null;
+      } finally {
+        if (this.orEndpointsLoading === key) this.orEndpointsLoading = "";
+      }
+    },
+    toggleOrProviderPanel(key, pmid, fallbackId, evt) {
+      if (this.orProviderPanelKey === key) { this.orProviderPanelKey = null; return; }
+      this.orProviderPanelKey = key;
+      if (!this.orEndpointsFor(pmid, fallbackId).length) this.loadOpenRouterEndpoints(pmid, fallbackId);
+      const box = evt && evt.target && evt.target.closest(".field");
+      setTimeout(() => {
+        const panel = box && box.querySelector("[data-or-panel]");
+        if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }, 80);
+    },
+    async applyQuickFlex(item, fallbackId) {
+      const eps = await this.loadOpenRouterEndpoints(item.provider_model_id, fallbackId);
+      if (!eps) return;
+      const flex = eps.find(e => e.service_tier === "flex");
+      if (!flex) { this.toast("该模型在 OpenRouter 暂无 Flex 端点，可在列表中选其它供应商", "error"); return; }
+      item.provider_slugs = flex.tag;
+      this.toast(`已设为 Flex：${flex.tag}`);
+    },
+    async applyFlexWithFallback(item, fallbackId) {
+      const eps = await this.loadOpenRouterEndpoints(item.provider_model_id, fallbackId);
+      if (!eps) return;
+      const flex = eps.find(e => e.service_tier === "flex");
+      if (!flex) { this.toast("该模型在 OpenRouter 暂无 Flex 端点", "error"); return; }
+      const baseTag = flex.tag.endsWith("/flex") ? flex.tag.slice(0, -5) : flex.tag;
+      const hasBase = eps.some(e => e.tag === baseTag);
+      item.provider_slugs = hasBase ? `${flex.tag},${baseTag}` : flex.tag;
+      this.toast(hasBase ? `已设为 ${flex.tag} → ${baseTag}（兜底按实际命中价计费）` : `已设为 ${flex.tag}（未找到标准兄弟端点）`);
+    },
+    setOrProviderSingle(item, slug) {
+      item.provider_slugs = slug;
+    },
+    appendOrProviderSlug(item, slug) {
+      const list = this.orSlugsList(item.provider_slugs);
+      if (!list.includes(slug)) list.push(slug);
+      item.provider_slugs = list.join(",");
+    },
+    selectAllEnabledProviders() {
+      const prev = new Map(this.modelProvidersOrdered.map(o => [o.provider_id, o]));
+      this.modelProvidersOrdered = this.providers.filter(p => p.enabled).map(p => {
+        const old = prev.get(p.id);
+        return old ? { ...old } : { provider_id: p.id, provider_model_id: this.modelProvidersModelId, provider_slugs: "" };
+      });
     },
   };
 }

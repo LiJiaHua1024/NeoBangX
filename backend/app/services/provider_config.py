@@ -141,6 +141,7 @@ def get_model_provider_details(db: Session) -> dict[str, list[dict]]:
             "provider_id": r.provider_id,
             "provider_model_id": r.provider_model_id or r.model_id,
             "priority": r.priority,
+            "provider_slugs": r.provider_slugs or "",
         })
     return out
 
@@ -164,6 +165,7 @@ def get_providers_for_model(
         # 将 ORM 转为 dict 并附加 provider_model_id
         p_dict = prov.to_dict(mask_key=False)
         p_dict["provider_model_id"] = (mp.provider_model_id or "").strip() or model_id
+        p_dict["provider_slugs"] = (mp.provider_slugs or "").strip()
         p_dict["priority"] = mp.priority
         out.append(p_dict)
     return out
@@ -252,19 +254,28 @@ def set_providers_for_single_model(
     - list[dict] 每项 {provider_id, provider_model_id}
     允许为尚未保存到全局目录的新模型预绑定（前端新增后未点保存配置的场景），由后续 models 保存后自动一致。
     """
+    from app.services.openrouter_routing import normalize_provider_slugs
+
     model_id = (model_id or "").strip()
     if not model_id:
         raise ValueError("model_id 不能为空")
     provider_ids = {r.id for r in db.execute(select(LlmProvider)).scalars().all()}
+    # 兼容未传 provider_slugs 的旧调用：同一 provider 保留原有 slug 设置，不被清空
+    existing_slugs = {
+        r.provider_id: (r.provider_slugs or "")
+        for r in db.execute(select(LlmModelProvider).where(LlmModelProvider.model_id == model_id)).scalars().all()
+    }
     seen = set()
-    normalized: list[tuple[str, str]] = []  # (provider_id, provider_model_id)
+    normalized: list[tuple[str, str, str]] = []  # (provider_id, provider_model_id, provider_slugs)
     for item in ordered_provider_ids or []:
         if isinstance(item, dict):
             pid = str(item.get("provider_id") or "").strip()
             pmid = str(item.get("provider_model_id") or "").strip()
+            raw_slugs = item["provider_slugs"] if "provider_slugs" in item else existing_slugs.get(pid, "")
         else:
             pid = str(item or "").strip()
             pmid = ""
+            raw_slugs = existing_slugs.get(pid, "")
         if not pid or pid in seen:
             continue
         if pid not in provider_ids:
@@ -276,13 +287,14 @@ def set_providers_for_single_model(
         # 校验长度
         if len(pmid) > 256:
             raise ValueError(f"Provider 模型 ID 过长：{pmid}")
-        normalized.append((pid, pmid))
+        slugs = normalize_provider_slugs(raw_slugs)
+        normalized.append((pid, pmid, slugs))
 
     db.execute(delete(LlmModelProvider).where(LlmModelProvider.model_id == model_id))
-    for idx, (pid, pmid) in enumerate(normalized):
-        db.add(LlmModelProvider(model_id=model_id, provider_id=pid, priority=idx, provider_model_id=pmid))
+    for idx, (pid, pmid, slugs) in enumerate(normalized):
+        db.add(LlmModelProvider(model_id=model_id, provider_id=pid, priority=idx, provider_model_id=pmid, provider_slugs=slugs))
     db.commit()
-    return [pid for pid, _ in normalized]
+    return [pid for pid, _, _ in normalized]
 
 
 def set_providers_for_single_model_detailed(

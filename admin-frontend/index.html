@@ -1363,6 +1363,7 @@
                                     :title="(providersById[pid] ? providersById[pid].name : pid) + (providersById[pid] && !providersById[pid].enabled ? '（已禁用）' : '（拖动或用 ↑↓ 调整优先级）')">
                                 <span class="provider-chip-handle">⋮⋮</span>
                                 <span class="provider-chip-name" x-text="providersById[pid] ? providersById[pid].name : pid"></span>
+                                <span class="badge badge-admin" x-show="modelProviderSlugsBadge(m.id, pid)" style="font-size:0.62rem; padding:0.05rem 0.32rem; max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" :title="'OpenRouter 供应商：' + modelProviderSlugsLabel(m.id, pid)" x-text="modelProviderSlugsBadge(m.id, pid)"></span>
                                 <span class="provider-chip-order" x-text="pIdx === 0 ? '· 首选' : '· #' + (pIdx+1)"></span>
                                 <span class="provider-chip-moves">
                                   <button class="provider-chip-move" @click.stop="moveProviderInModel(m.id, pIdx, -1)" :disabled="pIdx===0" title="上移">↑</button>
@@ -2329,6 +2330,28 @@
             <input type="text" class="mono" x-model="providerTestForm.provider_model_id" :placeholder="providerTestForm.model" style="font-size:0.84rem">
             <span class="field-hint">如 OpenRouter 填 <span class="mono" x-text="providerTestForm.model"></span>，直连填 <span class="mono" x-text="providerTestForm.model ? providerTestForm.model.replace('openrouter/','') : ''"></span>；留空回退逻辑 ID</span>
           </label>
+          <div class="field" style="margin-top:0.45rem; width:100%" x-show="isOpenRouterModelId((providerTestForm.provider_model_id || providerTestForm.model))" x-cloak @mousedown.stop @click.stop>
+            <span style="font-size:0.72rem">OpenRouter 供应商 <span class="dim" style="font-weight:normal">（可选，留空自动路由，写进请求体 provider）</span></span>
+            <input type="text" class="mono" style="font-size:0.78rem" x-model="providerTestForm.provider_slugs" placeholder="如 google-ai-studio/flex；或逗号分隔先 A 后 B" @mousedown.stop @click.stop @dragstart.prevent>
+            <div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.35rem; align-items:center">
+              <button type="button" class="btn-ghost" style="padding:0.22rem 0.6rem; font-size:0.72rem" @click="applyQuickFlex(providerTestForm, providerTestForm.model)" :disabled="!!orEndpointsLoading" x-text="orEndpointsLoading ? '正在查 Flex…' : '一键 Flex'" title="自动查询该模型的真实端点并选第一个 Flex 层级"></button>
+              <button type="button" class="btn-ghost" style="padding:0.22rem 0.6rem; font-size:0.72rem" @click="applyFlexWithFallback(providerTestForm, providerTestForm.model)" :disabled="!!orEndpointsLoading" title="先试 Flex，容量不足时在本次请求内回退标准端点（命中标准端点按标准价计费）">Flex + 标准兜底</button>
+              <button type="button" class="btn-ghost" style="padding:0.22rem 0.6rem; font-size:0.72rem" @click="toggleOrProviderPanel('test', (providerTestForm.provider_model_id || providerTestForm.model), providerTestForm.model, $event)" x-text="orProviderPanelKey === ('test') ? '收起供应商列表 ▲' : '选真实供应商 ▼'"></button>
+              <button type="button" class="link-btn" style="font-size:0.72rem; min-height:auto; padding:0 0.3rem" x-show="providerTestForm.provider_slugs" @click="providerTestForm.provider_slugs = ''">清空</button>
+            </div>
+            <div x-show="providerTestForm.provider_slugs" class="mono dim" style="font-size:0.66rem; margin-top:0.25rem; word-break:break-all" x-text="orProviderPreview(providerTestForm.provider_slugs)"></div>
+            <div data-or-panel="1" x-show="orProviderPanelKey === ('test')" x-cloak style="margin-top:0.4rem; border:1px solid var(--border); border-radius:8px; padding:0.4rem; max-height:210px; overflow-y:auto; background:var(--input-bg)">
+              <div class="dim" style="font-size:0.68rem; padding:0.1rem 0.2rem 0.35rem">点 slug 直接指定单个；点「追加」排成先 A 后 B 的回退顺序</div>
+              <template x-for="ep in orEndpointsFor((providerTestForm.provider_model_id || providerTestForm.model), providerTestForm.model)" :key="'or-ep-' + ('test') + '-' + ep.tag">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:0.4rem; padding:0.25rem 0.2rem; border-top:1px solid var(--border)">
+                  <button type="button" class="mono" style="flex:1; text-align:left; background:none; border:none; color:inherit; cursor:pointer; padding:0; min-width:0; font-size:0.76rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" :style="orSlugsInclude(providerTestForm.provider_slugs, ep.tag) ? 'color:var(--accent); font-weight:700' : ''" @click="setOrProviderSingle(providerTestForm, ep.tag)" x-text="ep.tag"></button>
+                  <span class="badge" :class="ep.service_tier === 'flex' ? 'badge-admin' : 'badge-user'" style="font-size:0.62rem; flex-shrink:0" x-text="orTierLabel(ep.service_tier)"></span>
+                  <button type="button" class="link-btn" style="font-size:0.7rem; min-height:auto; padding:0 0.3rem" @click="appendOrProviderSlug(providerTestForm, ep.tag)">追加</button>
+                </div>
+              </template>
+              <div class="dim" x-show="!orEndpointsFor((providerTestForm.provider_model_id || providerTestForm.model), providerTestForm.model).length && orEndpointsLoading !== orCatalogSlug((providerTestForm.provider_model_id || providerTestForm.model), providerTestForm.model)" style="font-size:0.72rem; padding:0.3rem">未查询到端点列表，可直接在上方输入框手填 slug（如 openai/flex）。</div>
+            </div>
+          </div>
           <label class="field">
             <span>测试 Prompt</span>
             <textarea x-model="providerTestForm.prompt" rows="2" maxlength="2000" placeholder="Hello"></textarea>
@@ -2344,7 +2367,7 @@
 
     <!-- 模型 Provider 绑定与优先级弹窗（每模型独立） -->
     <div class="modal-mask" x-show="modelProvidersModalOpen" x-transition.opacity @click.self="modelProvidersModalOpen = false">
-      <div class="modal glass modal-wide" @click.stop style="width:min(560px,100%)">
+      <div class="modal glass modal-wide" @click.stop style="width:min(640px,100%)">
         <div class="modal-head">
           <div>
             <h3 x-text="`绑定 Provider — ${modelProvidersModelName}`"></h3>
@@ -2425,12 +2448,34 @@
                         <input type="text" class="mono" x-model="item.provider_model_id" :placeholder="modelProvidersModelId" style="font-size:0.78rem" @mousedown.stop @click.stop @dragstart.prevent>
                         <span class="field-hint">例：OpenRouter 填 <span class="mono" x-text="modelProvidersModelId"></span>，直连填 <span class="mono" x-text="modelProvidersModelId.replace('openrouter/','')"></span>；留空回退逻辑 ID</span>
                       </label>
+                      <div class="field" style="margin-top:0.45rem; width:100%" x-show="isOpenRouterModelId((item.provider_model_id || modelProvidersModelId))" x-cloak @mousedown.stop @click.stop>
+                        <span style="font-size:0.72rem">OpenRouter 供应商 <span class="dim" style="font-weight:normal">（可选，留空自动路由，写进请求体 provider）</span></span>
+                        <input type="text" class="mono" style="font-size:0.78rem" x-model="item.provider_slugs" placeholder="如 google-ai-studio/flex；或逗号分隔先 A 后 B" @mousedown.stop @click.stop @dragstart.prevent>
+                        <div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.35rem; align-items:center">
+                          <button type="button" class="btn-ghost" style="padding:0.22rem 0.6rem; font-size:0.72rem" @click="applyQuickFlex(item, modelProvidersModelId)" :disabled="!!orEndpointsLoading" x-text="orEndpointsLoading ? '正在查 Flex…' : '一键 Flex'" title="自动查询该模型的真实端点并选第一个 Flex 层级"></button>
+                          <button type="button" class="btn-ghost" style="padding:0.22rem 0.6rem; font-size:0.72rem" @click="applyFlexWithFallback(item, modelProvidersModelId)" :disabled="!!orEndpointsLoading" title="先试 Flex，容量不足时在本次请求内回退标准端点（命中标准端点按标准价计费）">Flex + 标准兜底</button>
+                          <button type="button" class="btn-ghost" style="padding:0.22rem 0.6rem; font-size:0.72rem" @click="toggleOrProviderPanel('bind-' + idx, (item.provider_model_id || modelProvidersModelId), modelProvidersModelId, $event)" x-text="orProviderPanelKey === ('bind-' + idx) ? '收起供应商列表 ▲' : '选真实供应商 ▼'"></button>
+                          <button type="button" class="link-btn" style="font-size:0.72rem; min-height:auto; padding:0 0.3rem" x-show="item.provider_slugs" @click="item.provider_slugs = ''">清空</button>
+                        </div>
+                        <div x-show="item.provider_slugs" class="mono dim" style="font-size:0.66rem; margin-top:0.25rem; word-break:break-all" x-text="orProviderPreview(item.provider_slugs)"></div>
+                        <div data-or-panel="1" x-show="orProviderPanelKey === ('bind-' + idx)" x-cloak style="margin-top:0.4rem; border:1px solid var(--border); border-radius:8px; padding:0.4rem; max-height:210px; overflow-y:auto; background:var(--input-bg)">
+                          <div class="dim" style="font-size:0.68rem; padding:0.1rem 0.2rem 0.35rem">点 slug 直接指定单个；点「追加」排成先 A 后 B 的回退顺序</div>
+                          <template x-for="ep in orEndpointsFor((item.provider_model_id || modelProvidersModelId), modelProvidersModelId)" :key="'or-ep-' + ('bind-' + idx) + '-' + ep.tag">
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.4rem; padding:0.25rem 0.2rem; border-top:1px solid var(--border)">
+                              <button type="button" class="mono" style="flex:1; text-align:left; background:none; border:none; color:inherit; cursor:pointer; padding:0; min-width:0; font-size:0.76rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" :style="orSlugsInclude(item.provider_slugs, ep.tag) ? 'color:var(--accent); font-weight:700' : ''" @click="setOrProviderSingle(item, ep.tag)" x-text="ep.tag"></button>
+                              <span class="badge" :class="ep.service_tier === 'flex' ? 'badge-admin' : 'badge-user'" style="font-size:0.62rem; flex-shrink:0" x-text="orTierLabel(ep.service_tier)"></span>
+                              <button type="button" class="link-btn" style="font-size:0.7rem; min-height:auto; padding:0 0.3rem" @click="appendOrProviderSlug(item, ep.tag)">追加</button>
+                            </div>
+                          </template>
+                          <div class="dim" x-show="!orEndpointsFor((item.provider_model_id || modelProvidersModelId), modelProvidersModelId).length && orEndpointsLoading !== orCatalogSlug((item.provider_model_id || modelProvidersModelId), modelProvidersModelId)" style="font-size:0.72rem; padding:0.3rem">未查询到端点列表，可直接在上方输入框手填 slug（如 openai/flex）。</div>
+                        </div>
+                      </div>
                     </div>
                   </template>
                 </div>
                 <div class="empty" x-show="!modelProvidersOrdered.length" style="padding:0.9rem; border:1px dashed var(--border); border-radius:8px; text-align:center">尚未选择任何 Provider，模型将不可用；请在上方勾选</div>
                 <div class="form-actions" style="margin-top:0.6rem">
-                  <button class="btn-ghost" @click="modelProvidersOrdered = providers.filter(p=>p.enabled).map(p=> ({ provider_id: p.id, provider_model_id: modelProvidersModelId }))" :disabled="!providers.length">全选启用</button>
+                  <button class="btn-ghost" @click="selectAllEnabledProviders()" :disabled="!providers.length">全选启用</button>
                   <button class="btn-ghost" @click="modelProvidersOrdered = []">清空</button>
                 </div>
               </div>

@@ -81,6 +81,12 @@ from app.services.runtime_config import (
     set_config_values,
 )
 from app.services.model_capabilities import supports_reasoning
+from app.services.openrouter_routing import (
+    is_openrouter_model,
+    merge_provider_extra_body,
+    normalize_provider_slugs,
+    openrouter_catalog_model_id,
+)
 from app.services.usage_code import create_codes, write_jwt_secret_file
 
 logger = logging.getLogger(__name__)
@@ -259,6 +265,7 @@ class ProviderUpdateRequest(BaseModel):
 class ProviderBinding(BaseModel):
     provider_id: str = Field(..., min_length=1, max_length=64)
     provider_model_id: str = Field("", max_length=256, description="该 Provider 下实际的 LiteLLM 模型 ID，留空回退逻辑 model_id")
+    provider_slugs: Optional[str] = Field(None, max_length=512, description="OpenRouter 内部供应商 slug（逗号分隔，仅 openrouter/ 前缀模型生效）")
 
 
 class ModelProvidersUpdateRequest(BaseModel):
@@ -274,6 +281,7 @@ class ProviderTestRequest(BaseModel):
     model: Optional[str] = Field(None, max_length=128, description="用于测试的模型，不填则用该 Provider 绑定的首个模型")
     prompt: Optional[str] = Field(None, max_length=2000, description="测试 prompt")
     provider_model_id: Optional[str] = Field(None, max_length=256, description="指定测试时使用的 provider_model_id")
+    provider_slugs: Optional[str] = Field(None, max_length=512, description="测试时使用的 OpenRouter 内部供应商 slug（仅 openrouter/ 前缀模型生效）")
 
 
 class JevTestRequest(BaseModel):
@@ -2912,6 +2920,40 @@ async def delete_provider_api(provider_id: str, db: Annotated[Session, Depends(g
     return {"status": "deleted", "id": provider_id}
 
 
+@router.get("/openrouter/endpoints")
+async def list_openrouter_model_endpoints(model: str = Query(..., min_length=3, max_length=256)):
+    """代理查询 OpenRouter 公开模型端点列表，供后台下拉选择真实供应商 slug（避开浏览器跨域限制）。"""
+    from urllib.parse import quote
+
+    import httpx
+
+    slug_model = openrouter_catalog_model_id(model)
+    if not slug_model or not re.match(r"^[^\s/]+/[^\s/]+$", slug_model):
+        raise HTTPException(status_code=400, detail="模型 ID 格式不正确，应为 openrouter/厂商/模型")
+    url = f"https://openrouter.ai/api/v1/models/{quote(slug_model, safe='/')}/endpoints"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"无法连接 OpenRouter 查询端点：{e}") from None
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OpenRouter 端点查询返回 {resp.status_code}（可手动在下方输入 slug）",
+        )
+    try:
+        eps_raw = (resp.json().get("data") or {}).get("endpoints") or []
+    except Exception:
+        raise HTTPException(status_code=502, detail="OpenRouter 端点响应解析失败") from None
+    endpoints = []
+    for e in eps_raw:
+        tag = str(e.get("tag") or "").strip()
+        if not tag:
+            continue
+        endpoints.append({"tag": tag, "service_tier": e.get("service_tier") or "", "name": e.get("name") or tag})
+    return {"model": slug_model, "endpoints": endpoints}
+
+
 @router.post("/providers/reset-breakers")
 async def reset_provider_breakers() -> dict:
     """清空进程级熔断状态：管理员改好 Key / 换好地址后不必等冷却期。
@@ -2967,6 +3009,19 @@ async def test_provider_api(provider_id: str, req: ProviderTestRequest, db: Anno
         except Exception:
             pass
     actual_model = provider_model_id or model
+    raw_slugs = req.provider_slugs
+    if raw_slugs is None:
+        try:
+            for item in get_model_provider_details(db).get(model, []):
+                if item.get("provider_id") == provider_id:
+                    raw_slugs = item.get("provider_slugs") or ""
+                    break
+        except Exception:
+            pass
+    try:
+        test_extra_body = merge_provider_extra_body(None, actual_model, normalize_provider_slugs(raw_slugs))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
     prompt = (req.prompt or "Hello").strip() or "Hello"
     llm = LLMService(
         api_key=prov.api_key or "",
@@ -2977,9 +3032,16 @@ async def test_provider_api(provider_id: str, req: ProviderTestRequest, db: Anno
     )
     started = monotonic()
     try:
-        out = await llm.chat(user_prompt=prompt, model=actual_model, max_tokens=16)
+        out = await llm.chat(user_prompt=prompt, model=actual_model, max_tokens=16, extra_body=test_extra_body or None)
         latency = int((monotonic() - started) * 1000)
-        return {"status": "ok", "model": model, "provider_model_id": actual_model, "latency_ms": latency, "output": out[:200]}
+        return {
+            "status": "ok",
+            "model": model,
+            "provider_model_id": actual_model,
+            "provider_slugs": normalize_provider_slugs(raw_slugs) if is_openrouter_model(actual_model) else "",
+            "latency_ms": latency,
+            "output": out[:200],
+        }
     except Exception as e:
         latency = int((monotonic() - started) * 1000)
         raise HTTPException(status_code=502, detail=f"测试失败（{latency}ms）：{e}") from e
@@ -3084,7 +3146,14 @@ async def put_single_model_providers_api(model_id: str, req: SingleModelProvider
     try:
         # 优先使用 bindings（含 provider_model_id），兼容旧 ordered_provider_ids
         if req.bindings is not None:
-            payload = [{"provider_id": b.provider_id, "provider_model_id": b.provider_model_id or model_id} for b in req.bindings]
+            payload = [
+                {
+                    "provider_id": b.provider_id,
+                    "provider_model_id": b.provider_model_id or model_id,
+                    **({"provider_slugs": b.provider_slugs} if b.provider_slugs is not None else {}),
+                }
+                for b in req.bindings
+            ]
             ordered = set_providers_for_single_model(db, model_id, payload)
             # 返回细节
             from app.services.provider_config import get_model_provider_details

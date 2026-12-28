@@ -326,6 +326,8 @@ class LlmModelProvider(Base):
     )
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     provider_model_id: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    # OpenRouter 内部供应商 slug（逗号分隔，可空），仅当实际 Model ID 以 openrouter/ 开头时注入请求体
+    provider_slugs: Mapped[str] = mapped_column(String(512), nullable=False, default="")
 
 
 class TitleJob(Base):

@@ -31,6 +31,7 @@ from app.services.llm import (
     strip_reasoning_kwargs,
 )
 from app.services.output_guard import ContinueDoneFilter, EndSponsorFilter, strip_end_sponsor
+from app.services.openrouter_routing import merge_provider_extra_body
 
 logger = logging.getLogger(__name__)
 
@@ -508,9 +509,10 @@ class LLMRouter:
         if base_url:
             kwargs["api_base"] = base_url
 
-        merged_extra_body = {}
-        if extra_body and isinstance(extra_body, dict):
-            merged_extra_body.update(copy.deepcopy(extra_body))
+        # 绑定级 OpenRouter 内部供应商指定（仅对 openrouter/ 前缀模型注入请求体 provider）
+        merged_extra_body = merge_provider_extra_body(
+            extra_body, actual_model, provider.get("provider_slugs")
+        )
 
         if thinking_budget and thinking_budget > 0:
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
