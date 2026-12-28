@@ -339,7 +339,7 @@ try {
     );
     assert(
       (await defaultRow.innerText()).includes("氢弹级"),
-      "缺少 AAII v5.0.1 打击级别",
+      "缺少 AAII v5.1.1 打击级别",
     );
     assert(
       (await defaultRow.innerText()).includes("界面验收用的本地假模型。"),
